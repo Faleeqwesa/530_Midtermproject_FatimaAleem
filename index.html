@@ -259,7 +259,6 @@ footer a {
             <a href="#eda">EDA Visualizations</a>
             <a href="#findings">Key Findings</a>
             <a href="#dashboard">Dashboard</a>
-            <a href="#ai-agent">AI Agent Explorer</a>
             <a href="#experiment">A/B Test</a>
 			<a href="#Takeaways">Takeaways</a>
             <a href="#screenrecord">Screen recording</a>
@@ -522,27 +521,6 @@ footer a {
 			</a>
 		</p>
 	</section>
-
-
-
-<section id="ai-agent">
-<h2>CDC Mental Health AI Agent</h2>
-<p class="agent-intro">Choose comparable CDC Mental Health filters, then view one location-comparison graph and a very short AI explanation. This is population-level data exploration, not an individual assessment.</p>
-<div class="note"><strong>How the workflow works:</strong> 1. Retrieve CDC records &nbsp;→&nbsp; 2. Check data quality &nbsp;→&nbsp; 3. Analyze selected records &nbsp;→&nbsp; LLM explanation.</div>
-<div class="agent-filters">
-<div class="agent-field"><label for="agent-unit">1. Data value unit (select one)</label><select id="agent-unit"><option>All available</option></select><p class="agent-help">Choose one data unit. The graph and location lines use this same measure.</p></div>
-<div class="agent-field"><label for="agent-question">2. Question (select one)</label><select id="agent-question"><option>All questions</option></select></div>
-<div class="agent-field"><label for="agent-start-year">3. Start year</label><select id="agent-start-year"></select></div>
-<div class="agent-field"><label for="agent-end-year">End year</label><select id="agent-end-year"></select></div>
-<div class="agent-field"><label for="agent-locations">4. Locations (select multiple)</label><select id="agent-locations" multiple size="7"></select><p class="agent-help">North Carolina and the United States are selected initially; add Arizona or another location to compare.</p></div>
-<div class="agent-field"><label for="agent-categories">5. Stratification category (select one)</label><select id="agent-categories"></select></div>
-<div class="agent-field"><label for="agent-groups">6. Stratification group (select one)</label><select id="agent-groups"></select><p class="agent-help">Choose one group so the location comparison stays consistent.</p></div>
-<div class="agent-field"><label for="agent-estimate">Estimate type (select one)</label><select id="agent-estimate"><option>All available</option></select><p class="agent-help">Distinguishes estimates such as crude and age-adjusted prevalence.</p></div>
-</div>
-<div class="agent-actions"><button class="agent-run" id="agent-run" type="button" disabled>Generate graph + short AI summary</button><span class="agent-status" id="agent-status" role="status" aria-live="polite">Connecting to CDC data service…</span></div>
-<div id="agent-results" class="agent-results" hidden aria-live="polite"></div>
-<p class="agent-help">Source: CDC U.S. Chronic Disease Indicators. Missing values are not treated as zero. Comparisons should use the same question, unit, estimate type, and demographic group.</p>
-</section>
 
     <!--  A/B TEST -->
 
