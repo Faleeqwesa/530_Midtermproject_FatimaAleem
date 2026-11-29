@@ -215,14 +215,11 @@ def gemini_check() -> dict[str, str]:
     except HTTPException:
         raise
     except Exception as exc:
-        # Keep configuration and raw exception details out of the public API response.
-        logger.exception("Agent request failed")
+        # Log diagnostics privately; return only a safe error category to the caller.
+        logger.exception("Gemini connection check failed")
         raise HTTPException(
             status_code=502,
-            detail=(
-                f"The agent could not complete the request "
-                f"({type(exc).__name__}). Please try again."
-            ),
+            detail=_gemini_error_detail(exc),
         ) from exc
 
 
@@ -497,7 +494,12 @@ def analyze(filters_model: AgentFilters) -> dict[str, Any]:
     except HTTPException:
         raise
     except Exception as exc:
+        # Keep configuration, credentials, and raw exception details out of the public response.
+        logger.exception("Agent request failed")
         raise HTTPException(
             status_code=502,
-            detail=_gemini_error_detail(exc),
+            detail=(
+                f"The agent could not complete the request "
+                f"({type(exc).__name__}). Please try again."
+            ),
         ) from exc
