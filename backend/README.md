@@ -1,13 +1,13 @@
 # CDC Mental Health Agent API
 
-This service powers the AI Agent Explorer embedded in the existing GitHub Pages portfolio. The interface stays in `index.html`; this API keeps the OpenAI credential on the server.
+This service powers the Mind the Gap Streamlit explorer. The API keeps the Gemini credential on the server; the frontend never receives it.
 
 ## What it does
 
 1. Retrieves the public CDC U.S. Chronic Disease Indicators records for the **Mental Health** topic.
 2. Applies the website's selected data unit, question, year range, locations, demographic categories/groups, and estimate type.
 3. Runs the three inspectable agent tools: `retrieve_CDC_data`, `check_CDC_data_quality`, and `analyze_CDC_data`.
-4. Sends the resulting evidence to the configured OpenAI model for a constrained explanation.
+4. Uses Gemini through Google's OpenAI-compatible Chat Completions endpoint to produce a constrained explanation from the returned evidence.
 
 Missing values are not treated as zero. The analysis keeps question, unit, estimate type, and demographic strata in the grouping keys. The service does not make medical diagnoses or causal claims.
 
@@ -15,7 +15,7 @@ Missing values are not treated as zero. The analysis keeps question, unit, estim
 
 1. Push this branch to GitHub and open the pull request.
 2. In Render, create a new Blueprint and select this repository. Render reads the root `render.yaml` file and creates the API service.
-3. In the Render service's Environment settings, add `OPENAI_API_KEY` as a secret. Do not put the key in `index.html`, Git, a notebook, or a public issue.
+3. In the Render service's Environment settings, add `GEMINI_API_KEY` as a secret. Do not put the key in `index.html`, Git, a notebook, or a public issue.
 4. Deploy. Open the service's `/health` endpoint and confirm it returns a JSON status of `ok`.
 5. Copy the service's base URL, for example `https://your-service-name.onrender.com`.
 6. In `index.html`, replace `https://YOUR-RENDER-SERVICE.onrender.com` in the `API_BASE` constant with the real service URL. Commit and push that change.
@@ -40,17 +40,17 @@ pip install -r requirements.txt
 Set environment variables in the terminal (do not commit a key file):
 
 ```powershell
-$env:OPENAI_API_KEY="your-key"
-$env:OPENAI_MODEL="gpt-4.1-mini"
+$env:GEMINI_API_KEY="your-key"
+$env:GEMINI_MODEL="gemini-3.8-flash"
 $env:FRONTEND_ORIGINS="http://localhost:8000"
 uvicorn main:app --reload
 ```
 
 Open `http://127.0.0.1:8000/health` to check the API. Serve the repository's static site locally from the repository root in another terminal, then set `API_BASE` in `index.html` to `http://127.0.0.1:8000`.
 
-## Important model note
+## Gemini configuration
 
-The notebook draft used `gpt-6-astra` as a model ID. That value is not assumed to be a valid OpenAI API model identifier here. The backend defaults to `gpt-4.1-mini`; set `OPENAI_MODEL` to a model ID available to the API project if you want to use a different one.
+The backend uses Google's OpenAI-compatible endpoint (`https://generativelanguage.googleapis.com/v1beta/openai/`) with `GEMINI_API_KEY`. The default model is `gemini-3.8-flash`; set `GEMINI_MODEL` in the Render environment if you want to use another supported Gemini model.
 
 ## Data source and limits
 
