@@ -6,8 +6,8 @@ This service powers the Mind the Gap Streamlit explorer. The API keeps the Gemin
 
 1. Retrieves the public CDC U.S. Chronic Disease Indicators records for the **Mental Health** topic.
 2. Applies the website's selected data unit, question, year range, locations, demographic categories/groups, and estimate type.
-3. Runs the three inspectable agent tools: `retrieve_CDC_data`, `check_CDC_data_quality`, and `analyze_CDC_data`.
-4. Uses Gemini through Google's OpenAI-compatible Chat Completions endpoint to produce a constrained explanation from the returned evidence.
+3. Computes retrieval counts, missing-value/year coverage, and grouped annual means directly from the selected CDC records.
+4. Uses one bounded Gemini request for a constrained explanation. If Gemini is slow or unavailable, the API still returns the chart data with a locally generated CDC summary.
 
 Missing values are not treated as zero. The analysis keeps question, unit, estimate type, and demographic strata in the grouping keys. The service does not make medical diagnoses or causal claims.
 

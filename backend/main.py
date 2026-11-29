@@ -1,8 +1,8 @@
-"""Secure API for the CDC Mental Health agent used by the portfolio website.
+"""Secure API for the CDC Mental Health explorer used by the website.
 
-The browser never receives the OpenAI API key. The API retrieves public CDC
-records, runs the three inspectable data tools, and asks the LLM to explain
-only the resulting evidence.
+The browser never receives the Gemini API key. The API retrieves public CDC
+records, computes comparison data directly, and asks Gemini only to explain
+the resulting evidence.
 """
 from __future__ import annotations
 
@@ -18,12 +18,11 @@ from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from openai import OpenAI
 from pydantic import BaseModel, Field
-from smolagents import OpenAIServerModel, ToolCallingAgent, tool
 
 logger = logging.getLogger(__name__)
 
 CDC_URL = "https://data.cdc.gov/resource/hksd-2xuw.json"
-GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.8-flash")
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.6-flash")
 GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta/openai/"
 CACHE_SECONDS = 60 * 60
 
@@ -170,6 +169,96 @@ def _json_safe_records(frame: pd.DataFrame, limit: int = 60) -> list[dict[str, A
     return safe.to_dict("records")
 
 
+def _fallback_explanation(
+    filters: dict[str, Any],
+    retrieval: dict[str, Any],
+    quality: dict[str, Any],
+    analysis: dict[str, Any],
+) -> str:
+    """Build a useful, evidence-based summary when Gemini is slow or unavailable."""
+    unit = filters["data_unit"].lower()
+    unit_label = "days" if "day" in filters["question"].lower() else unit
+    demographics = ", ".join(
+        f"{category}: {group}"
+        for category, group in zip(
+            filters["demographic_categories"], filters["demographic_groups"]
+        )
+    ) or "the selected population"
+    by_location: dict[str, list[dict[str, Any]]] = {}
+    for record in analysis["summary_by_location_and_year"]:
+        by_location.setdefault(str(record["LocationDesc"]), []).append(record)
+
+    lines = [
+        f'This CDC indicator measures "{filters["question"]}" in {unit} '
+        f'({filters["estimate_type"]}) for {demographics}, comparing '
+        f'{", ".join(filters["locations"])} from {filters["start_year"]} '
+        f'to {filters["end_year"]}.',
+        f'The selection contains {retrieval["matching_rows"]} matching records, '
+        f'{analysis["valid_rows_used"]} valid numeric values, and '
+        f'{retrieval["rows_missing_values"]} records without values.',
+    ]
+    for location in filters["locations"]:
+        series = sorted(
+            by_location.get(location, []), key=lambda row: int(row["YearStart"])
+        )
+        if not series:
+            lines.append(f"No valid numeric values were available for {location}.")
+            continue
+        first, latest = series[0], series[-1]
+        peak = max(series, key=lambda row: float(row["mean_value"]))
+        lines.append(
+            f'{location} changed from {float(first["mean_value"]):.1f} {unit_label} '
+            f'in {int(first["YearStart"])} to {float(latest["mean_value"]):.1f} '
+            f'{unit_label} in {int(latest["YearStart"])}; its highest annual mean was '
+            f'{float(peak["mean_value"]):.1f} {unit_label} in {int(peak["YearStart"])}.'
+        )
+    shared_years = quality["years_shared_by_all_selected_locations"]
+    if len(filters["locations"]) > 1 and shared_years:
+        common_year = shared_years[-1]
+        common_values = {
+            location: next(
+                (
+                    row
+                    for row in by_location.get(location, [])
+                    if int(row["YearStart"]) == common_year
+                ),
+                None,
+            )
+            for location in filters["locations"]
+        }
+        if all(common_values.values()):
+            ranked = sorted(
+                (
+                    (location, float(row["mean_value"]))
+                    for location, row in common_values.items()
+                ),
+                key=lambda pair: pair[1],
+            )
+            low, high = ranked[0], ranked[-1]
+            lines.append(
+                f"In the latest shared year ({common_year}), {high[0]} was "
+                f"{high[1]:.1f} and {low[0]} was {low[1]:.1f} {unit_label}, "
+                f"a difference of {high[1] - low[1]:.1f} {unit_label}."
+            )
+    missing_years = quality["missing_years_by_location"]
+    gaps = [
+        f"{location}: {', '.join(map(str, years))}"
+        for location, years in missing_years.items()
+        if years
+    ]
+    if gaps:
+        lines.append(
+            "No selected CDC records were available for these years: "
+            + "; ".join(gaps)
+            + "."
+        )
+    lines.append(
+        "These are population-level CDC indicators, not individual mental-health assessments; "
+        "they do not establish causes, diagnoses, or treatment needs."
+    )
+    return " ".join(lines)
+
+
 @app.get("/health")
 def health() -> dict[str, str]:
     return {"status": "ok", "service": "CDC Mental Health Agent API"}
@@ -289,14 +378,9 @@ def analyze(filters_model: AgentFilters) -> dict[str, Any]:
     # Each request gets its own result store; no user's results are shared.
     results: dict[str, dict[str, Any]] = {}
 
-    @tool
-    def retrieve_CDC_data(filters_json: str) -> str:
-        """Retrieve matching CDC Mental Health rows and report value availability.
-
-    Args:
-        filters_json: JSON-encoded filter selections for the CDC records.
-    """
-        selected = filter_CDC_MH(json.loads(filters_json))
+    def retrieve_CDC_data() -> None:
+        """Record matching CDC rows and value availability."""
+        selected = selected_data
         columns = [
             "LocationDesc", "YearStart", "Question", "DataValue",
             "DataValueUnit", "DataValueType", "StratificationCategory1",
@@ -310,19 +394,12 @@ def analyze(filters_model: AgentFilters) -> dict[str, Any]:
             "records": _json_safe_records(selected[columns]),
         }
         results["retrieved"] = result
-        return json.dumps(result, default=str)
 
-    @tool
-    def check_CDC_data_quality(filters_json: str) -> str:
-        """Check missing values and year coverage for the selected locations.
-
-    Args:
-        filters_json: JSON-encoded filters defining locations and years.
-    """
-        selected_filters = json.loads(filters_json)
-        selected = filter_CDC_MH(selected_filters)
+    def check_CDC_data_quality() -> None:
+        """Record missing-value and year-coverage details."""
+        selected = selected_data
         years_by_location: dict[str, list[int]] = {}
-        for location in selected_filters["locations"]:
+        for location in filters["locations"]:
             years = selected.loc[
                 selected["LocationDesc"].eq(location), "YearStart"
             ].dropna()
@@ -341,12 +418,12 @@ def analyze(filters_model: AgentFilters) -> dict[str, Any]:
                 location: [
                     year
                     for year in range(
-                        selected_filters["start_year"],
-                        selected_filters["end_year"] + 1,
+                        filters["start_year"],
+                        filters["end_year"] + 1,
                     )
                     if year not in years_by_location[location]
                 ]
-                for location in selected_filters["locations"]
+                for location in filters["locations"]
             },
             "quality_note": (
                 "Missing values are not treated as zero."
@@ -355,16 +432,10 @@ def analyze(filters_model: AgentFilters) -> dict[str, Any]:
             ),
         }
         results["quality"] = result
-        return json.dumps(result, default=str)
 
-    @tool
-    def analyze_CDC_data(filters_json: str) -> str:
-        """Summarize numeric CDC values without combining unlike measures or groups.
-
-    Args:
-        filters_json: JSON-encoded filters defining comparable CDC records.
-    """
-        selected = filter_CDC_MH(json.loads(filters_json)).dropna(
+    def analyze_CDC_data() -> None:
+        """Summarize values without combining unlike measures or groups."""
+        selected = selected_data.dropna(
             subset=["DataValue", "YearStart"]
         ).copy()
         group_columns = [
@@ -394,60 +465,19 @@ def analyze(filters_model: AgentFilters) -> dict[str, Any]:
             ),
         }
         results["analysis"] = result
-        return json.dumps(result, default=str)
 
-    instructions = (
-        "You are an assistant analyzing CDC Mental Health data. "
-        "Use the provided tools to retrieve the selected records, check data quality, "
-        "and analyze the results. Call retrieve_CDC_data, check_CDC_data_quality, "
-        "and analyze_CDC_data before finishing. Use the exact filters supplied. "
-        "Do not invent values or years. Do not treat missing values as zero. "
-        "Do not compare different questions, data-value units, estimate types, "
-        "or demographic groups. If the data does not support a comparison, say so. "
-        "Do not make medical diagnoses, causal claims, or treatment recommendations. "
-        "Call each of the three tools with the exact selected filters. After all three tools return, provide a brief confirmation that the retrieval, quality check, and analysis are complete."
-    )
     try:
-        model = OpenAIServerModel(
-            model_id=GEMINI_MODEL,
-            api_base=GEMINI_API_BASE,
-            api_key=api_key,
-        )
-        agent = ToolCallingAgent(
-            model=model,
-            tools=[
-                retrieve_CDC_data,
-                check_CDC_data_quality,
-                analyze_CDC_data,
-            ],
-            max_steps=10,
-            instructions=instructions,
-        )
-        agent_error = None
-        try:
-            agent.run(
-                "Use the selected CDC Mental Health filters to retrieve the data, "
-                "check its quality, and analyze the results. Use all three tools "
-                "before finishing. Selections: " + json.dumps(filters)
-            )
-        except Exception as exc:
-            # Keep the comparison usable while recording diagnostic details in Render.
-            logger.exception("Gemini tool-calling agent failed")
-            agent_error = type(exc).__name__
-
-        # The three inspectable Python tools remain the source of truth. If the
-        # model skips a tool or tool calling is unavailable, complete only the
-        # missing deterministic stage(s) directly instead of failing the page.
-        if "retrieved" not in results:
-            retrieve_CDC_data(json.dumps(filters))
-        if "quality" not in results:
-            check_CDC_data_quality(json.dumps(filters))
-        if "analysis" not in results:
-            analyze_CDC_data(json.dumps(filters))
+        # These CDC operations are deterministic; Gemini is only used for prose.
+        retrieve_CDC_data()
+        check_CDC_data_quality()
+        analyze_CDC_data()
 
         evidence = {
             "user_selections": filters,
-            "retrieval_results": results["retrieved"],
+            "retrieval_results": {
+                key: results["retrieved"][key]
+                for key in ("matching_rows", "rows_with_values", "rows_missing_values")
+            },
             "data_quality_results": results["quality"],
             "analysis_results": results["analysis"],
         }
@@ -474,31 +504,47 @@ def analyze(filters_model: AgentFilters) -> dict[str, Any]:
             "Do not make causal claims, diagnoses, or treatment recommendations. Output only "
             "the summary sentences: no heading, bullets, lists, tables, or extra text."
         )
-        client = OpenAI(api_key=api_key, base_url=GEMINI_API_BASE)
-        response = client.chat.completions.create(
-            model=GEMINI_MODEL,
-            messages=[
-                {
-                    "role": "user",
-                    "content": explanation_instruction
-                    + "\n\nCDC results:\n"
-                    + json.dumps(evidence, default=str),
-                }
-            ],
-        )
+        explanation = ""
+        summary_status = "Gemini summary completed."
+        try:
+            client = OpenAI(
+                api_key=api_key,
+                base_url=GEMINI_API_BASE,
+                timeout=25.0,
+                max_retries=0,
+            )
+            response = client.chat.completions.create(
+                model=GEMINI_MODEL,
+                max_tokens=350,
+                messages=[
+                    {
+                        "role": "user",
+                        "content": explanation_instruction
+                        + "\n\nCDC results:\n"
+                        + json.dumps(evidence, default=str),
+                    }
+                ],
+            )
+            explanation = response.choices[0].message.content or ""
+            if not explanation.strip():
+                raise ValueError("Gemini returned an empty summary")
+        except Exception as exc:
+            # A temporary Gemini slowdown must not discard the completed comparison.
+            logger.warning(
+                "Gemini summary unavailable; using CDC summary fallback (%s)",
+                type(exc).__name__,
+            )
+            explanation = _fallback_explanation(
+                filters, results["retrieved"], results["quality"], results["analysis"]
+            )
+            summary_status = "CDC summary fallback used because Gemini was unavailable."
         return {
             "filters": filters,
             "retrieval": results["retrieved"],
             "quality": results["quality"],
             "analysis": results["analysis"],
-            "agent_log": (
-                "The agent completed retrieval, quality checking, and analysis."
-                if agent_error is None
-                else "The tool-calling agent encountered "
-                + agent_error
-                + "; the required data tools completed the selected analysis."
-            ),
-            "explanation": response.choices[0].message.content or "",
+            "agent_log": summary_status,
+            "explanation": explanation,
             "model": GEMINI_MODEL,
         }
     except HTTPException:
