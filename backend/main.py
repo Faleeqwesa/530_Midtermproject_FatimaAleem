@@ -17,7 +17,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from openai import OpenAI
 from pydantic import BaseModel, Field
-from smolagents import CodeAgent, OpenAIServerModel, tool
+from smolagents import OpenAIServerModel, ToolCallingAgent, tool
 
 CDC_URL = "https://data.cdc.gov/resource/hksd-2xuw.json"
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.8-flash")
@@ -334,7 +334,7 @@ def analyze(filters_model: AgentFilters) -> dict[str, Any]:
         "Do not compare different questions, data-value units, estimate types, "
         "or demographic groups. If the data does not support a comparison, say so. "
         "Do not make medical diagnoses, causal claims, or treatment recommendations. "
-        "Finish with final_answer."
+        "Call each of the three tools with the exact selected filters. After all three tools return, provide a brief confirmation that the retrieval, quality check, and analysis are complete."
     )
     try:
         model = OpenAIServerModel(
@@ -342,7 +342,7 @@ def analyze(filters_model: AgentFilters) -> dict[str, Any]:
             api_base=GEMINI_API_BASE,
             api_key=api_key,
         )
-        agent = CodeAgent(
+        agent = ToolCallingAgent(
             model=model,
             tools=[
                 retrieve_CDC_data,
