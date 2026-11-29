@@ -20,7 +20,8 @@ from pydantic import BaseModel, Field
 from smolagents import CodeAgent, OpenAIServerModel, tool
 
 CDC_URL = "https://data.cdc.gov/resource/hksd-2xuw.json"
-OPENAI_MODEL = os.getenv("OPENAI_MODEL", "gpt-4.1-mini")
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.8-flash")
+GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta/openai/"
 CACHE_SECONDS = 60 * 60
 
 app = FastAPI(title="CDC Mental Health Agent API", version="1.0.0")
@@ -194,7 +195,7 @@ def options() -> dict[str, Any]:
 
 @app.post("/analyze")
 def analyze(filters_model: AgentFilters) -> dict[str, Any]:
-    api_key = os.getenv("OPENAI_API_KEY")
+    api_key = os.getenv("GEMINI_API_KEY")
     if not api_key:
         raise HTTPException(
             status_code=503,
@@ -336,7 +337,11 @@ def analyze(filters_model: AgentFilters) -> dict[str, Any]:
         "Finish with final_answer."
     )
     try:
-        model = OpenAIServerModel(model_id=OPENAI_MODEL, api_key=api_key)
+        model = OpenAIServerModel(
+            model_id=GEMINI_MODEL,
+            api_base=GEMINI_API_BASE,
+            api_key=api_key,
+        )
         agent = CodeAgent(
             model=model,
             tools=[
@@ -385,12 +390,17 @@ def analyze(filters_model: AgentFilters) -> dict[str, Any]:
             "Do not make causal claims, diagnoses, or treatment recommendations. Output only "
             "the summary sentences: no heading, bullets, lists, tables, or extra text."
         )
-        client = OpenAI(api_key=api_key)
-        response = client.responses.create(
-            model=OPENAI_MODEL,
-            input=explanation_instruction
-            + "\n\nCDC results:\n"
-            + json.dumps(evidence, default=str),
+        client = OpenAI(api_key=api_key, base_url=GEMINI_API_BASE)
+        response = client.chat.completions.create(
+            model=GEMINI_MODEL,
+            messages=[
+                {
+                    "role": "user",
+                    "content": explanation_instruction
+                    + "\n\nCDC results:\n"
+                    + json.dumps(evidence, default=str),
+                }
+            ],
         )
         return {
             "filters": filters,
@@ -398,8 +408,8 @@ def analyze(filters_model: AgentFilters) -> dict[str, Any]:
             "quality": results["quality"],
             "analysis": results["analysis"],
             "agent_log": "The agent completed retrieval, quality checking, and analysis.",
-            "explanation": response.output_text,
-            "model": OPENAI_MODEL,
+            "explanation": response.choices[0].message.content or "",
+            "model": GEMINI_MODEL,
         }
     except HTTPException:
         raise
