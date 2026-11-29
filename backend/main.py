@@ -27,6 +27,16 @@ GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.8-flash")
 GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta/openai/"
 CACHE_SECONDS = 60 * 60
 
+
+def get_gemini_api_key() -> str:
+    """Read the Gemini key from either common environment-variable name."""
+    return (
+        os.getenv("GEMINI_API_KEY")
+        or os.getenv("GOOGLE_API_KEY")
+        or os.getenv("GOOGLE_GENERATIVE_AI_API_KEY")
+        or ""
+    ).strip()
+
 app = FastAPI(title="CDC Mental Health Agent API", version="1.0.0")
 allowed_origins = [
     origin.strip()
@@ -184,7 +194,7 @@ def _gemini_error_detail(exc: Exception) -> str:
 @app.get("/gemini-check")
 def gemini_check() -> dict[str, str]:
     """Verify that the Render Gemini key can make a real OpenAI-compatible request."""
-    api_key = os.getenv("GEMINI_API_KEY", "").strip()
+    api_key = get_gemini_api_key()
     if not api_key:
         raise HTTPException(
             status_code=503,
@@ -256,7 +266,7 @@ def options() -> dict[str, Any]:
 
 @app.post("/analyze")
 def analyze(filters_model: AgentFilters) -> dict[str, Any]:
-    api_key = os.getenv("GEMINI_API_KEY", "").strip()
+    api_key = get_gemini_api_key()
     if not api_key:
         raise HTTPException(
             status_code=503,
