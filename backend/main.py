@@ -7,6 +7,7 @@ only the resulting evidence.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import time
 from typing import Any
@@ -18,6 +19,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from openai import OpenAI
 from pydantic import BaseModel, Field
 from smolagents import OpenAIServerModel, ToolCallingAgent, tool
+
+logger = logging.getLogger(__name__)
 
 CDC_URL = "https://data.cdc.gov/resource/hksd-2xuw.json"
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.8-flash")
@@ -212,9 +215,14 @@ def gemini_check() -> dict[str, str]:
     except HTTPException:
         raise
     except Exception as exc:
+        # Keep configuration and raw exception details out of the public API response.
+        logger.exception("Agent request failed")
         raise HTTPException(
             status_code=502,
-            detail=_gemini_error_detail(exc),
+            detail=(
+                f"The agent could not complete the request "
+                f"({type(exc).__name__}). Please try again."
+            ),
         ) from exc
 
 
@@ -416,7 +424,8 @@ def analyze(filters_model: AgentFilters) -> dict[str, Any]:
                 "before finishing. Selections: " + json.dumps(filters)
             )
         except Exception as exc:
-            # Preserve a usable comparison if Gemini's tool-calling turn fails.
+            # Keep the comparison usable while recording diagnostic details in Render.
+            logger.exception("Gemini tool-calling agent failed")
             agent_error = type(exc).__name__
 
         # The three inspectable Python tools remain the source of truth. If the
