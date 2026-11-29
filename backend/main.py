@@ -161,6 +161,62 @@ def _json_safe_records(frame: pd.DataFrame, limit: int = 60) -> list[dict[str, A
 def health() -> dict[str, str]:
     return {"status": "ok", "service": "CDC Mental Health Agent API"}
 
+def _gemini_error_detail(exc: Exception) -> str:
+    """Return a safe, actionable Gemini API error without exposing credentials."""
+    status = getattr(exc, "status_code", None)
+    if status == 401:
+        return "Gemini rejected GEMINI_API_KEY (HTTP 401). Check that Render contains the current Gemini API key, saved under the exact name GEMINI_API_KEY."
+    if status == 403:
+        return "Gemini denied this request (HTTP 403). Check the key's API restrictions and Gemini API access in Google AI Studio."
+    if status == 404:
+        return f"Gemini could not find the configured model (HTTP 404). Check GEMINI_MODEL. Current model: {GEMINI_MODEL}."
+    if status == 429:
+        return "Gemini rate limit or quota was reached (HTTP 429). Check the Gemini API usage and quota for this key."
+    if status is not None:
+        message = getattr(exc, "message", None) or str(exc)
+        return f"Gemini API returned HTTP {status}: {str(message)[:400]}"
+    return f"Gemini request failed ({type(exc).__name__}): {str(exc)[:400]}"
+
+
+@app.get("/gemini-check")
+def gemini_check() -> dict[str, str]:
+    """Verify that the Render Gemini key can make a real OpenAI-compatible request."""
+    api_key = os.getenv("GEMINI_API_KEY", "").strip()
+    if not api_key:
+        raise HTTPException(
+            status_code=503,
+            detail="GEMINI_API_KEY is missing from the backend environment.",
+        )
+    try:
+        client = OpenAI(
+            api_key=api_key,
+            base_url=GEMINI_API_BASE,
+            timeout=30.0,
+        )
+        response = client.chat.completions.create(
+            model=GEMINI_MODEL,
+            messages=[{"role": "user", "content": "Reply with OK only."}],
+        )
+        message = response.choices[0].message.content or ""
+        if not message.strip():
+            raise HTTPException(
+                status_code=502,
+                detail="Gemini accepted the request but returned an empty response.",
+            )
+        return {
+            "status": "ok",
+            "provider": "Gemini",
+            "model": GEMINI_MODEL,
+            "message": "Gemini API connection successful.",
+        }
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=_gemini_error_detail(exc),
+        ) from exc
+
 
 @app.get("/options")
 def options() -> dict[str, Any]:
@@ -195,7 +251,7 @@ def options() -> dict[str, Any]:
 
 @app.post("/analyze")
 def analyze(filters_model: AgentFilters) -> dict[str, Any]:
-    api_key = os.getenv("GEMINI_API_KEY")
+    api_key = os.getenv("GEMINI_API_KEY", "").strip()
     if not api_key:
         raise HTTPException(
             status_code=503,
@@ -432,8 +488,7 @@ def analyze(filters_model: AgentFilters) -> dict[str, Any]:
     except HTTPException:
         raise
     except Exception as exc:
-        # Avoid returning exception details that could reveal configuration.
         raise HTTPException(
             status_code=502,
-            detail=f"The agent could not complete the request ({type(exc).__name__}). Please try again.",
+            detail=_gemini_error_detail(exc),
         ) from exc
