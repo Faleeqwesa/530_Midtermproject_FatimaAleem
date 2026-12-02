@@ -256,7 +256,7 @@ def _fallback_explanation(
         "These are population-level CDC indicators, not individual mental-health assessments; "
         "they do not establish causes, diagnoses, or treatment needs."
     )
-    return " ".join(lines)
+    return "\n".join(f"- {line}" for line in lines)
 
 
 @app.get("/health")
@@ -433,6 +433,40 @@ def analyze(filters_model: AgentFilters) -> dict[str, Any]:
         }
         results["quality"] = result
 
+        # Report coverage only against the user's actual selections and rows
+        # returned by CDC. Do not infer that every year/location/group
+        # combination should exist.
+        row_counts_by_location = {
+            location: int(selected["LocationDesc"].eq(location).sum())
+            for location in filters["locations"]
+        }
+        groups_by_category: dict[str, list[str]] = {}
+        group_scope_filters = {**filters, "demographic_groups": []}
+        group_scope = filter_CDC_MH(group_scope_filters)
+        for category in filters["demographic_categories"]:
+            category_rows = group_scope[
+                group_scope["StratificationCategory1"].eq(category)
+            ]
+            groups_by_category[category] = sorted(
+                category_rows["Stratification1"].dropna().unique().tolist()
+            )
+
+        results["coverage"] = {
+            "matching_records": int(len(selected)),
+            "records_with_numeric_values": int(selected["DataValue"].notna().sum()),
+            "records_missing_numeric_values": int(selected["DataValue"].isna().sum()),
+            "available_years_by_location": years_by_location,
+            "missing_years_by_location": result["missing_years_by_location"],
+            "selected_locations_without_matching_records": [
+                location for location, count in row_counts_by_location.items() if count == 0
+            ],
+            "selected_demographic_groups_without_matching_records": [
+                group for group in filters["demographic_groups"]
+                if not selected["Stratification1"].eq(group).any()
+            ],
+            "observed_demographic_groups_by_category": groups_by_category,
+        }
+
     def analyze_CDC_data() -> None:
         """Summarize values without combining unlike measures or groups."""
         selected = selected_data.dropna(
@@ -501,8 +535,12 @@ def analyze(filters_model: AgentFilters) -> dict[str, Any]:
             "reported values to at most one decimal place. Calculate only from the supplied "
             "summary_by_location_and_year values and counts; if the evidence is too large or "
             "does not support a requested comparison, state that briefly instead of guessing. "
-            "Do not make causal claims, diagnoses, or treatment recommendations. Output only "
-            "the summary sentences: no heading, bullets, lists, tables, or extra text."
+            "Do not make causal claims, diagnoses, or treatment recommendations. "
+            "Output 4 to 6 concise bullet points, with short labels such as Key finding, "
+            "Trend, Comparison, and Coverage where useful. Keep each point focused and "
+            "easy to scan. Include key matched comparisons when the supplied CDC records "
+            "support them. Preserve context about missing values, missing years, and "
+            "limitations. Do not add a heading, table, or text outside the bullets."
         )
         explanation = ""
         summary_status = "Gemini summary completed."
@@ -542,6 +580,7 @@ def analyze(filters_model: AgentFilters) -> dict[str, Any]:
             "filters": filters,
             "retrieval": results["retrieved"],
             "quality": results["quality"],
+            "coverage": results["coverage"],
             "analysis": results["analysis"],
             "agent_log": summary_status,
             "explanation": explanation,
@@ -559,3 +598,4 @@ def analyze(filters_model: AgentFilters) -> dict[str, Any]:
                 f"({type(exc).__name__}). Please try again."
             ),
         ) from exc
+
